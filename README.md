@@ -1,5 +1,9 @@
 # Model-Edge Bot — self-hosted, non-custodial
 
+> ### 👉 New here? Follow **[QUICKSTART.md](QUICKSTART.md)** — click-by-click, ~10 min, no coding.
+> The rest of this page is background detail.
+
+
 A tiny bot you run on **your own Railway**, trading on **your own Kalshi account** with
 **your own API key**. It follows one proven edge and nothing else.
 
