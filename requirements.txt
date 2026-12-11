@@ -1,0 +1,3 @@
+# Model-Edge bot — minimal deps. Core is pure stdlib.
+cryptography   # signs your Kalshi live orders (MEB_EXEC_LIVE=1)
+tzdata         # timezone data on minimal Linux images
