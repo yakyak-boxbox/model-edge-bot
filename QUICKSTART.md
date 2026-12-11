@@ -102,6 +102,7 @@ Start small. Only risk what you're fine losing.
 | `token: MISSING` or `signal endpoint unreachable` | The `SIGNAL_TOKEN` is blank or wrong — re-paste the exact code from Gary. |
 | `Kalshi unreachable` (only matters in LIVE) | Re-check `KALSHI_API_KEY_ID` + the full `KALSHI_PRIVATE_KEY_PEM` text. |
 | No `WOULD BUY` lines for a while | Normal — the bot only acts when BTC's model and the market actually diverge near a window's close. Some quiet stretches are expected. |
+| `🛑 DAY STOP` in the logs | Built-in safety: if the day's losses hit 20% of your bankroll, it **stops placing new trades until tomorrow** (open trades still finish). Working as intended. |
 | Bot keeps restarting | Open the logs, read the last red line, send it to Gary. |
 
 **Questions? Screenshot your logs and send them to Gary.** You can't break anything in dry-run.

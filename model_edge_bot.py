@@ -46,6 +46,12 @@ MIN_DIV = _envf("MEB_MIN_DIV", 0.05)          # only act when |model-market| >= 
 MAX_WINDOW_FRAC = _envf("MEB_MAX_WINDOW_FRAC", 0.10)   # never stake >this fraction of bankroll on one window
 DEPTH_FRAC = _envf("MEB_DEPTH_FRAC", 0.50)    # take at most this share of the quoted depth (don't move the book)
 MIN_STAKE = _envf("MEB_MIN_STAKE", 1.0)       # skip sub-$1 fills
+# --- account-level protection (the right "stop loss" for a hold-to-settle binary edge) ---
+# These stop ENTERING on a bad run; they never dump open positions early (that would bleed the
+# edge — 15m binaries are defined-risk, max loss per window = the stake). Per-trade stops are
+# deliberately absent; risk is capped by position sizing + these circuit breakers.
+DAY_STOP_FRAC = _envf("MEB_DAY_STOP_FRAC", 0.20)   # pause NEW entries once down this fraction of bankroll today
+MAX_CONCURRENT = int(_envf("MEB_MAX_CONCURRENT", 4))  # cap simultaneous open positions
 POLL = _envf("MEB_POLL", 10.0)
 EXEC_LIVE = _env("MEB_EXEC_LIVE", "0") == "1"  # <-- OFF by default. 1 = place REAL orders.
 SELFTEST = _env("MEB_SELFTEST", "1") == "1"    # one tiny ~$1 trade on boot = proof it's active + keyed
@@ -54,6 +60,17 @@ LOGFILE = _env("MEB_LOG", os.path.join(os.path.dirname(os.path.abspath(__file__)
 
 _open = {}     # ticker -> position dict (held to settle)
 _done = set()  # tickers already acted on (one entry per window)
+_day = None          # YYYY-MM-DD of the current trading day
+_day_pnl = 0.0       # realized P&L booked today (for the daily circuit breaker)
+_paused_today = False
+
+
+def _roll_day():
+    """Reset the day's realized P&L at each new calendar day."""
+    global _day, _day_pnl, _paused_today
+    today = datetime.date.today().isoformat()
+    if _day != today:
+        _day, _day_pnl, _paused_today = today, 0.0, False
 
 
 def fee(p):
@@ -136,9 +153,11 @@ def check_settles():
             win = 1 if res == p["side"] else 0
             pnl = (win - p["ask"]) * p["contracts"] - fee(p["ask"]) * p["contracts"]
             tag = "DRY" if p.get("dry") else "LIVE"
+            global _day_pnl
+            _roll_day(); _day_pnl += pnl
             print(f"[{tag}] SETTLE   {p['asset']} -> {res.upper()} · {'WIN ✓' if win else 'loss ✗'} "
-                  f"${pnl:+.2f}", flush=True)
-            _log({"ev": "settle", **p, "result": res, "win": win, "pnl": round(pnl, 2)})
+                  f"${pnl:+.2f}  (today {_day_pnl:+.2f})", flush=True)
+            _log({"ev": "settle", **p, "result": res, "win": win, "pnl": round(pnl, 2), "day_pnl": round(_day_pnl, 2)})
             _open.pop(tkr, None)
         elif p.get("close_ts") and time.time() > p["close_ts"] + 900:
             _open.pop(tkr, None)   # stop tracking an unresolved window
@@ -151,6 +170,7 @@ def _startup_checks():
     print(f"  assets      : {ASSETS}   (BTC is the deep/crowd-scale market)", flush=True)
     print(f"  bankroll    : ${BANKROLL:.2f}   kelly: {KELLY_FRAC:.2f}x   min div: {MIN_DIV}", flush=True)
     print(f"  caps        : <= {MAX_WINDOW_FRAC:.0%} bankroll/window · <= {DEPTH_FRAC:.0%} of book depth", flush=True)
+    print(f"  protection  : day-stop {DAY_STOP_FRAC:.0%} (pause new entries) · max {MAX_CONCURRENT} open at once · hold-to-settle (no early dumps)", flush=True)
     print(f"  signal      : {SIGNAL_URL}/bot/signal   token: {'set' if SIGNAL_TOKEN else 'MISSING'}", flush=True)
     print("=" * 74, flush=True)
     if not SIGNAL_TOKEN:
@@ -206,14 +226,25 @@ def main():
         activation_test()
     while True:
         try:
+            _roll_day()
             data = fetch_signals()
             sigs = data.get("signals", {})
+            global _paused_today
+            day_stop = _day_pnl <= -DAY_STOP_FRAC * BANKROLL
+            if day_stop and not _paused_today:
+                print(f"[guard] 🛑 DAY STOP — down {_day_pnl:+.2f} (>= {DAY_STOP_FRAC:.0%} of ${BANKROLL:.0f}); "
+                      f"no NEW entries until tomorrow. Open positions still ride to settle.", flush=True)
+                _paused_today = True
             for a in ASSETS:
                 s = sigs.get(a)
                 if not s or not s.get("tradeable"):
                     continue
                 if s["ticker"] in _done or abs(s.get("div", 0)) < MIN_DIV:
                     continue
+                if day_stop:
+                    continue                             # daily circuit breaker tripped
+                if len(_open) >= MAX_CONCURRENT:
+                    continue                             # concurrency cap
                 act(a, s)
             check_settles()
         except Exception as e:
