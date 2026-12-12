@@ -26,6 +26,10 @@ Gary will send you **two things** — keep them handy:
 
 ## Step 3 — Deploy the bot (3 min)
 
+**Fastest (if the repo page shows a "Deploy on Railway" button):** click it, and skip to Step 4.
+
+Otherwise, deploy from the repo manually:
+
 1. Click **New Project** → **Deploy from GitHub repo**.
 2. If it's your first time: click **Configure GitHub App**, and give Railway access to the **model-edge-bot** repo (you can pick "only select repositories").
 3. Back on Railway, choose **model-edge-bot** from the list.
