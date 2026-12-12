@@ -42,14 +42,16 @@ Gary will send you **two things** — keep them handy:
 ```
 SIGNAL_URL=https://app.judyscabinet.com
 SIGNAL_TOKEN=PASTE_THE_TOKEN_GARY_SENT_YOU
-MEB_ASSETS=BTC
+MEB_ASSETS=BTC,XRP,NEAR,DOGE,BNB,SOL
 MEB_BANKROLL=100
+MEB_FRAC=0.10
 MEB_DAY_STOP_FRAC=0.10
 MEB_EXEC_LIVE=0
 ```
 
-> `MEB_DAY_STOP_FRAC=0.10` = conservative safety for your first run: if the day ever loses 10% of
-> your bankroll, the bot stops opening new trades until the next day.
+> - `MEB_ASSETS` — the markets that have proven the edge. Leave as-is; we'll add more as they prove out.
+> - `MEB_FRAC=0.10` — each trade risks 10% of your bankroll.
+> - `MEB_DAY_STOP_FRAC=0.10` — safety: if the day loses 10%, it stops opening new trades until tomorrow.
 
 4. Click **Save / Deploy**. Leave `MEB_EXEC_LIVE=0` for now — that's **safe dry-run mode** (no real trades).
 

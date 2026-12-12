@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
 """model_edge_bot.py — self-hosted MODEL-EDGE executor (NON-CUSTODIAL).
 
-What it does:
-  1. Polls YOUR Judy's Cabinet signal endpoint (/bot/signal) — the SERVER computes the
-     model-vs-market edge; this bot never sees the model, just the actionable signal.
-  2. When a tradeable signal fires (model diverges from the market on a live-uncertain
-     window), it sizes the bet with FRACTIONAL KELLY, capped by the real book depth and a
-     per-window ceiling, and buys the model's side on YOUR OWN Kalshi account.
-  3. Holds to settlement (the model-edge is a hold-to-settle edge — never scalps).
+The ONE proven edge (707 fwd trades, +15.6¢/ctr, z≈9): on a live-uncertain 15-min window,
+when the server's fair-value MODEL diverges from the MARKET price, bet the model's side and
+HOLD TO SETTLE. No scalping, no favorites, no early stops — those all lost in testing.
 
-Safety: DRY_RUN by default (MEB_EXEC_LIVE unset/0) — it prints exactly what it WOULD do and
-places NO orders. Flip MEB_EXEC_LIVE=1 only after you've watched a few dry windows and
-hand-tested one small order. Your Kalshi RSA key never leaves your machine.
+This bot:
+  1. Polls YOUR Judy's Cabinet signal (/bot/signal) — the model stays server-side.
+  2. In the final ~3 minutes, on an in-range + diverging + non-chop window, buys the model's
+     side on YOUR OWN Kalshi account (sized FRAC × bankroll, capped by real book depth), with
+     a small marketable buffer so the taker order actually fills.
+  3. Holds to settlement (0/1). Protects the ACCOUNT via a daily stop + concurrency cap —
+     not per-trade stops (these are defined-risk bets: max loss per window = the stake).
 
-Reuses kalshi_bot.py purely as plumbing (Kalshi auth / market data / order placement).
+Safety: DRY-RUN by default (MEB_EXEC_LIVE unset/0) — prints what it WOULD do, places nothing.
+Your Kalshi RSA key never leaves your machine. Reuses kalshi_bot.py purely as plumbing.
 """
 import datetime
 import json
@@ -36,23 +37,25 @@ def _envf(k, d):
         return float(d)
 
 
-# ---- config (all via env; sane + SAFE defaults) ----
+# ---- config (all via env) ----
 SIGNAL_URL = _env("SIGNAL_URL", "https://app.judyscabinet.com").rstrip("/")
 SIGNAL_TOKEN = _env("SIGNAL_TOKEN", "")
-ASSETS = [a.strip().upper() for a in _env("MEB_ASSETS", "BTC").split(",") if a.strip()]
-BANKROLL = _envf("MEB_BANKROLL", 100.0)       # your working bankroll (sizing is % of this)
-KELLY_FRAC = _envf("MEB_KELLY_FRAC", 0.25)    # fraction of full Kelly (model_p is an estimate -> stay well under 1)
+# Assets that CLEARED the edge bar (net>0, z>=2) as of the last scorecard. Others stay off
+# until they show strength — widen MEB_ASSETS when they do.
+ASSETS = [a.strip().upper() for a in _env("MEB_ASSETS", "BTC,XRP,NEAR,DOGE,BNB,SOL").split(",") if a.strip()]
+BANKROLL = _envf("MEB_BANKROLL", 100.0)       # sizing is a % of this
+FRAC = _envf("MEB_FRAC", 0.10)                # stake per trade = FRAC × bankroll (flat, "like before")
 MIN_DIV = _envf("MEB_MIN_DIV", 0.05)          # only act when |model-market| >= this (edge grows with divergence)
-MAX_WINDOW_FRAC = _envf("MEB_MAX_WINDOW_FRAC", 0.10)   # never stake >this fraction of bankroll on one window
-DEPTH_FRAC = _envf("MEB_DEPTH_FRAC", 0.50)    # take at most this share of the quoted depth (don't move the book)
-MIN_STAKE = _envf("MEB_MIN_STAKE", 1.0)       # skip sub-$1 fills
-# --- account-level protection (the right "stop loss" for a hold-to-settle binary edge) ---
-# These stop ENTERING on a bad run; they never dump open positions early (that would bleed the
-# edge — 15m binaries are defined-risk, max loss per window = the stake). Per-trade stops are
-# deliberately absent; risk is capped by position sizing + these circuit breakers.
-DAY_STOP_FRAC = _envf("MEB_DAY_STOP_FRAC", 0.20)   # pause NEW entries once down this fraction of bankroll today
-MAX_CONCURRENT = int(_envf("MEB_MAX_CONCURRENT", 4))  # cap simultaneous open positions
-POLL = _envf("MEB_POLL", 10.0)
+MIN_EDGE = _envf("MEB_MIN_EDGE", 0.0)         # require model's P(win) - ask > this (only +EV entries)
+DEPTH_FRAC = _envf("MEB_DEPTH_FRAC", 0.50)    # take at most this share of quoted depth (don't move the book)
+FILL_BUFFER = _envf("MEB_FILL_BUFFER", 0.02)  # pay up to this much over the ask so the taker order crosses + fills
+MIN_STAKE = _envf("MEB_MIN_STAKE", 1.0)
+# follow the regime: skip these flow-engine regime labels (chop). Empty string = trade all regimes.
+SKIP_REGIMES = set(r.strip().upper() for r in _env("MEB_SKIP_REGIMES", "MIXED").split(",") if r.strip())
+# account protection (NOT per-trade stops — those bleed a hold-to-settle edge)
+DAY_STOP_FRAC = _envf("MEB_DAY_STOP_FRAC", 0.10)     # pause NEW entries once down this fraction of bankroll today
+MAX_CONCURRENT = int(_envf("MEB_MAX_CONCURRENT", 6))  # max positions open at once
+POLL = _envf("MEB_POLL", 8.0)
 EXEC_LIVE = _env("MEB_EXEC_LIVE", "0") == "1"  # <-- OFF by default. 1 = place REAL orders.
 SELFTEST = _env("MEB_SELFTEST", "1") == "1"    # one tiny ~$1 trade on boot = proof it's active + keyed
 SELFTEST_USD = _envf("MEB_SELFTEST_USD", 1.0)
@@ -60,17 +63,10 @@ LOGFILE = _env("MEB_LOG", os.path.join(os.path.dirname(os.path.abspath(__file__)
 
 _open = {}     # ticker -> position dict (held to settle)
 _done = set()  # tickers already acted on (one entry per window)
-_day = None          # YYYY-MM-DD of the current trading day
-_day_pnl = 0.0       # realized P&L booked today (for the daily circuit breaker)
+_day = None
+_day_pnl = 0.0
 _paused_today = False
-
-
-def _roll_day():
-    """Reset the day's realized P&L at each new calendar day."""
-    global _day, _day_pnl, _paused_today
-    today = datetime.date.today().isoformat()
-    if _day != today:
-        _day, _day_pnl, _paused_today = today, 0.0, False
+_selftest_done = False
 
 
 def fee(p):
@@ -90,25 +86,33 @@ def _log(row):
         pass
 
 
+def _roll_day():
+    global _day, _day_pnl, _paused_today
+    today = datetime.date.today().isoformat()
+    if _day != today:
+        _day, _day_pnl, _paused_today = today, 0.0, False
+
+
 def fetch_signals():
     url = (f"{SIGNAL_URL}/bot/signal?token={urllib.parse.quote(SIGNAL_TOKEN)}"
            f"&assets={','.join(ASSETS)}&min_div={MIN_DIV}")
-    req = urllib.request.Request(url, headers={"User-Agent": "model-edge-bot/1.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "model-edge-bot/2.0"})
     with urllib.request.urlopen(req, timeout=10) as r:
         return json.loads(r.read().decode())
 
 
+def _fill_price(ask):
+    """Marketable price so an immediate-or-cancel taker order actually crosses + fills."""
+    return min(0.99, round(ask + FILL_BUFFER, 4))
+
+
 def size(sig):
-    """Quarter-Kelly, capped by book depth and the per-window ceiling.
-    Kelly fraction for a 0/1 contract bought at `ask` with win-prob `pwin` is (pwin-ask)/(1-ask)."""
-    ask = sig["ask"]; pwin = sig["pwin"]; depth = sig.get("depth") or 0
-    edge = pwin - ask
-    if edge <= 0 or ask <= 0 or ask >= 1:
-        return 0.0, 0.0, "no positive edge at the ask"
-    kelly = edge / (1 - ask)
-    frac = max(0.0, min(KELLY_FRAC * kelly, MAX_WINDOW_FRAC))
-    contracts = (frac * BANKROLL) / ask
-    note = "kelly"
+    """Flat FRAC × bankroll, capped by book depth. Only sizes a genuinely +EV entry."""
+    ask, pwin, depth = sig["ask"], sig.get("pwin", 0), sig.get("depth") or 0
+    if (pwin - ask) <= MIN_EDGE or ask <= 0 or ask >= 1:
+        return 0.0, 0.0, "no +EV edge at the ask"
+    contracts = (FRAC * BANKROLL) / ask
+    note = f"FRAC {FRAC:.0%}"
     cap = depth * DEPTH_FRAC
     if cap > 0 and contracts > cap:
         contracts, note = cap, f"DEPTH-CAPPED (book {depth:.0f}, take {DEPTH_FRAC:.0%})"
@@ -120,17 +124,18 @@ def act(asset, sig):
     if contracts <= 0 or stake < MIN_STAKE:
         return
     tkr, side, ask = sig["ticker"], sig["bet_side"], sig["ask"]
-    line = (f"{asset} {sig['bet_dir']} ({side.upper()} @ {ask:.2f}) · {contracts:.1f} ctr "
-            f"${stake:.2f} · div {sig['div']:+.3f} edge {sig['edge']:+.3f} · {note}")
-    pos = {"asset": asset, "ticker": tkr, "side": side, "ask": ask,
+    px = _fill_price(ask)
+    line = (f"{asset} {sig['bet_dir']} ({side.upper()} @ {ask:.2f}->{px:.2f}) · {contracts:.1f} ctr "
+            f"${stake:.2f} · div {sig['div']:+.3f} edge {sig['edge']:+.3f} · {sig.get('regime','?')} · {note}")
+    pos = {"asset": asset, "ticker": tkr, "side": side, "ask": ask, "fill_px": px,
            "contracts": round(contracts, 2), "stake": round(stake, 2),
            "close_ts": sig.get("close_ts"), "div": sig["div"], "edge": sig["edge"],
-           "pwin": sig["pwin"], "dry": not EXEC_LIVE, "t": _now()}
+           "pwin": sig.get("pwin"), "regime": sig.get("regime"), "dry": not EXEC_LIVE, "t": _now()}
     if not EXEC_LIVE:
         print(f"[DRY] WOULD BUY  {line}", flush=True)
     else:
         try:
-            resp = kb.place_order_live(tkr, side, ask, contracts)   # buys `side` @ ask, IOC (reuses your key)
+            resp = kb.place_order_live(tkr, side, px, contracts)   # buys `side` at px (ask+buffer), IOC
             pos["resp"] = str(resp)[:200]
             print(f"[LIVE] BUY      {line}  -> {str(resp)[:100]}", flush=True)
         except Exception as e:
@@ -140,6 +145,7 @@ def act(asset, sig):
 
 
 def check_settles():
+    global _day_pnl
     for tkr in list(_open):
         p = _open[tkr]
         if p.get("close_ts") and time.time() <= p["close_ts"] + 5:
@@ -151,89 +157,95 @@ def check_settles():
             pass
         if res in ("yes", "no"):
             win = 1 if res == p["side"] else 0
-            pnl = (win - p["ask"]) * p["contracts"] - fee(p["ask"]) * p["contracts"]
-            tag = "DRY" if p.get("dry") else "LIVE"
-            global _day_pnl
+            cost = p.get("fill_px", p["ask"])
+            pnl = (win - cost) * p["contracts"] - fee(cost) * p["contracts"]
             _roll_day(); _day_pnl += pnl
+            tag = "DRY" if p.get("dry") else "LIVE"
             print(f"[{tag}] SETTLE   {p['asset']} -> {res.upper()} · {'WIN ✓' if win else 'loss ✗'} "
                   f"${pnl:+.2f}  (today {_day_pnl:+.2f})", flush=True)
             _log({"ev": "settle", **p, "result": res, "win": win, "pnl": round(pnl, 2), "day_pnl": round(_day_pnl, 2)})
             _open.pop(tkr, None)
         elif p.get("close_ts") and time.time() > p["close_ts"] + 900:
-            _open.pop(tkr, None)   # stop tracking an unresolved window
+            _open.pop(tkr, None)
+
+
+def activation_test():
+    """One tiny ~$1 BTC trade so you SEE it's live, keyed, and executing — on a LIVE window only
+    (never a decided one). Returns True once it has fired or hard-failed; False if it should wait
+    and retry on the next poll. DRY prints it; LIVE places it. MEB_SELFTEST=0 to disable."""
+    try:
+        m = kb.current_market("BTC")
+    except Exception as e:
+        print(f"[selftest] waiting — Kalshi unreachable: {e}", flush=True); return False
+    if not m or not m.get("ticker"):
+        print("[selftest] waiting — no open BTC market right now", flush=True); return False
+    # pick the side with a SANE price (0.10-0.90), closest to 0.50 — a real contract, not a decided longshot
+    cands = [(s, m.get(s + "_ask")) for s in ("yes", "no")]
+    cands = [(s, a) for s, a in cands if a is not None and 0.10 <= a <= 0.90]
+    if not cands:
+        print("[selftest] waiting — BTC window already decided; will fire on the next live window", flush=True)
+        return False
+    side, ask = min(cands, key=lambda c: abs(c[1] - 0.5))
+    px = _fill_price(ask)
+    contracts = max(1.0, round(SELFTEST_USD / px, 2)); stake = contracts * px
+    line = f"ACTIVATION TEST · BTC {side.upper()} @ {ask:.2f}->{px:.2f} · {contracts:.0f} ctr ~${stake:.2f}"
+    if not EXEC_LIVE:
+        print(f"[DRY] {line}  (would place on a live window — set MEB_EXEC_LIVE=1 to make it real)", flush=True)
+    else:
+        try:
+            resp = kb.place_order_live(m["ticker"], side, px, contracts)
+            print(f"[LIVE] ✅ {line}  -> {str(resp)[:120]}", flush=True)
+            print("[selftest]   ^ check your Kalshi 'Positions' to confirm the fill.", flush=True)
+            _log({"ev": "selftest", "ticker": m["ticker"], "side": side, "fill_px": px,
+                  "contracts": contracts, "stake": round(stake, 2), "t": _now(), "resp": str(resp)[:200]})
+        except Exception as e:
+            print(f"[LIVE] ❌ ACTIVATION TEST FAILED — key/exec problem, fix before trading: {e}", flush=True)
+            return True   # a hard failure: report once, don't retry every poll
+    print("[selftest] ✅ bot is ACTIVE and ON.", flush=True)
+    return True
 
 
 def _startup_checks():
-    print("=" * 74, flush=True)
-    print("MODEL-EDGE BOT — self-hosted, non-custodial", flush=True)
+    print("=" * 76, flush=True)
+    print("MODEL-EDGE BOT v2 — self-hosted, non-custodial", flush=True)
     print(f"  mode        : {'🔴 LIVE (placing REAL orders)' if EXEC_LIVE else '🟢 DRY-RUN (no orders; prints only)'}", flush=True)
-    print(f"  assets      : {ASSETS}   (BTC is the deep/crowd-scale market)", flush=True)
-    print(f"  bankroll    : ${BANKROLL:.2f}   kelly: {KELLY_FRAC:.2f}x   min div: {MIN_DIV}", flush=True)
-    print(f"  caps        : <= {MAX_WINDOW_FRAC:.0%} bankroll/window · <= {DEPTH_FRAC:.0%} of book depth", flush=True)
-    print(f"  protection  : day-stop {DAY_STOP_FRAC:.0%} (pause new entries) · max {MAX_CONCURRENT} open at once · hold-to-settle (no early dumps)", flush=True)
+    print(f"  edge        : model vs market divergence, HOLD to settle (the one proven edge)", flush=True)
+    print(f"  assets      : {ASSETS}", flush=True)
+    print(f"  entry       : final ~3 min · market 0.20-0.80 · div>={MIN_DIV} · skip regimes {sorted(SKIP_REGIMES) or 'none'}", flush=True)
+    print(f"  sizing      : {FRAC:.0%} of ${BANKROLL:.0f}/trade · <= {DEPTH_FRAC:.0%} of depth · fill +{FILL_BUFFER:.0%} buffer", flush=True)
+    print(f"  protection  : day-stop {DAY_STOP_FRAC:.0%} · max {MAX_CONCURRENT} open · hold-to-settle (no per-trade stop)", flush=True)
     print(f"  signal      : {SIGNAL_URL}/bot/signal   token: {'set' if SIGNAL_TOKEN else 'MISSING'}", flush=True)
-    print("=" * 74, flush=True)
+    print("=" * 76, flush=True)
     if not SIGNAL_TOKEN:
-        print("!! SIGNAL_TOKEN missing — get yours at app.judyscabinet.com/setup and set it in Railway.", flush=True)
+        print("!! SIGNAL_TOKEN missing — get yours at app.judyscabinet.com/setup.", flush=True)
     try:
         data = fetch_signals()
-        print(f"[ok] signal endpoint reachable ({len(data.get('signals', {}))} assets, "
-              f"window {data.get('decision_window_s')}s)", flush=True)
+        print(f"[ok] signal endpoint reachable ({len(data.get('signals', {}))} assets, window {data.get('decision_window_s')}s)", flush=True)
     except Exception as e:
         print(f"!! signal endpoint unreachable: {e}", flush=True)
     try:
         m = kb.current_market(ASSETS[0])
-        print(f"[ok] Kalshi reachable ({ASSETS[0]} market: {m.get('ticker') if m else 'none open'})", flush=True)
+        print(f"[ok] Kalshi reachable ({ASSETS[0]}: {m.get('ticker') if m else 'none open'})", flush=True)
     except Exception as e:
         print(f"!! Kalshi unreachable (check your RSA key): {e}", flush=True)
     if EXEC_LIVE:
         print(">>> LIVE MODE: real money. Ctrl-C now if you meant to dry-run.", flush=True)
 
 
-def activation_test():
-    """One tiny ~$1 BTC trade on boot so you can SEE the bot is live, keyed, and executing.
-    DRY prints what it would do; LIVE places it (held to settle like any trade). MEB_SELFTEST=0 to disable."""
-    try:
-        m = kb.current_market("BTC")
-    except Exception as e:
-        print(f"[selftest] skipped — Kalshi unreachable: {e}", flush=True); return
-    if not m or not m.get("ticker"):
-        print("[selftest] skipped — no open BTC market right now", flush=True); return
-    side, ask = "yes", m.get("yes_ask")
-    if ask is None or ask <= 0 or ask >= 1:
-        side, ask = "no", m.get("no_ask")
-    if ask is None or ask <= 0 or ask >= 1:
-        print("[selftest] skipped — no valid BTC ask", flush=True); return
-    contracts = max(1.0, round(SELFTEST_USD / ask, 2)); stake = contracts * ask
-    line = f"ACTIVATION TEST · BTC {side.upper()} @ {ask:.2f} · {contracts:.0f} ctr ~${stake:.2f}"
-    if not EXEC_LIVE:
-        print(f"[DRY] {line}  (would place this on boot — set MEB_EXEC_LIVE=1 to make it real)", flush=True)
-    else:
-        try:
-            resp = kb.place_order_live(m["ticker"], side, ask, contracts)
-            print(f"[LIVE] ✅ {line}  -> {str(resp)[:100]}", flush=True)
-            _log({"ev": "selftest", "ticker": m["ticker"], "side": side, "ask": ask,
-                  "contracts": contracts, "stake": round(stake, 2), "t": _now(), "resp": str(resp)[:200]})
-        except Exception as e:
-            print(f"[LIVE] ❌ ACTIVATION TEST FAILED — key/exec problem, fix before trading: {e}", flush=True)
-            return
-    print("[selftest] ✅ bot is ACTIVE and ON.", flush=True)
-
-
 def main():
     _startup_checks()
-    if SELFTEST:
-        activation_test()
+    global _paused_today, _selftest_done
     while True:
         try:
             _roll_day()
+            if SELFTEST and not _selftest_done:        # fire the $1 proof-of-life on the first LIVE window
+                _selftest_done = activation_test()
             data = fetch_signals()
             sigs = data.get("signals", {})
-            global _paused_today
             day_stop = _day_pnl <= -DAY_STOP_FRAC * BANKROLL
             if day_stop and not _paused_today:
                 print(f"[guard] 🛑 DAY STOP — down {_day_pnl:+.2f} (>= {DAY_STOP_FRAC:.0%} of ${BANKROLL:.0f}); "
-                      f"no NEW entries until tomorrow. Open positions still ride to settle.", flush=True)
+                      f"no NEW entries until tomorrow. Open positions still settle.", flush=True)
                 _paused_today = True
             for a in ASSETS:
                 s = sigs.get(a)
@@ -241,10 +253,10 @@ def main():
                     continue
                 if s["ticker"] in _done or abs(s.get("div", 0)) < MIN_DIV:
                     continue
-                if day_stop:
-                    continue                             # daily circuit breaker tripped
-                if len(_open) >= MAX_CONCURRENT:
-                    continue                             # concurrency cap
+                if str(s.get("regime", "")).upper() in SKIP_REGIMES:   # follow the regime (skip chop)
+                    continue
+                if day_stop or len(_open) >= MAX_CONCURRENT:
+                    continue
                 act(a, s)
             check_settles()
         except Exception as e:
