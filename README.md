@@ -1,9 +1,9 @@
 # Model-Edge Bot — self-hosted, non-custodial
 
-[![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/new/template?template=https://github.com/yakyak-boxbox/model-edge-bot)
+[![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/deploy/judy-agency-v2)
 
 > ### 👉 New here? Click **Deploy on Railway** above, then follow **[QUICKSTART.md](QUICKSTART.md)** — ~10 min, no coding.
-> (The one-click button works once this repo is public.) The rest of this page is background detail.
+> The rest of this page is background detail.
 
 
 A tiny bot you run on **your own Railway**, trading on **your own Kalshi account** with
