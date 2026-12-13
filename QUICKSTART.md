@@ -47,14 +47,15 @@ Otherwise, deploy from the repo manually:
 SIGNAL_URL=https://app.judyscabinet.com
 SIGNAL_TOKEN=PASTE_THE_TOKEN_GARY_SENT_YOU
 MEB_ASSETS=BTC,XRP,NEAR,DOGE,BNB,SOL
-MEB_BANKROLL=100
+MEB_BANKROLL=0
 MEB_FRAC=0.10
 MEB_DAY_STOP_FRAC=0.10
 MEB_EXEC_LIVE=0
 ```
 
 > - `MEB_ASSETS` — the markets that have proven the edge. Leave as-is; we'll add more as they prove out.
-> - `MEB_FRAC=0.10` — each trade risks 10% of your bankroll.
+> - `MEB_BANKROLL=0` — sizes off your **real Kalshi balance** (so it compounds as you grow). Set a number only if you want to cap how much of your account it uses.
+> - `MEB_FRAC=0.10` — each trade risks 10% of your (real) bankroll.
 > - `MEB_DAY_STOP_FRAC=0.10` — safety: if the day loses 10%, it stops opening new trades until tomorrow.
 
 4. Click **Save / Deploy**. Leave `MEB_EXEC_LIVE=0` for now — that's **safe dry-run mode** (no real trades).

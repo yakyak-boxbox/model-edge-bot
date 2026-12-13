@@ -97,11 +97,15 @@ _bal_cache = {"ts": 0.0, "val": None}
 
 
 def _bankroll():
-    """Effective bankroll to size off. LIVE: the SMALLER of your MEB_BANKROLL setting and your
-    REAL Kalshi balance — so the bot can never bet more than 10% of the actual account even if
-    MEB_BANKROLL is set too high. Cached 60s. DRY: just MEB_BANKROLL."""
+    """Effective bankroll to size off. LIVE: sizes off your REAL Kalshi balance (read every 60s),
+    so trades COMPOUND as the account grows and de-risk as it shrinks — automatically.
+      MEB_BANKROLL = 0  -> use your full balance (compound freely)   [recommended]
+      MEB_BANKROLL > 0  -> optional ceiling; sizes off min(setting, balance) if you want to risk
+                           only part of your account. Setting it to your current balance freezes
+                           compounding, so leave it 0 unless you specifically want a cap.
+    DRY: uses MEB_BANKROLL (default 100) since there's no real balance to read."""
     if not EXEC_LIVE:
-        return BANKROLL
+        return BANKROLL if BANKROLL > 0 else 100.0
     now = time.time()
     if now - _bal_cache["ts"] >= 60 or _bal_cache["val"] is None:
         try:
@@ -109,7 +113,9 @@ def _bankroll():
         except Exception:
             pass
     bal = _bal_cache["val"]
-    return min(BANKROLL, bal) if bal is not None else BANKROLL
+    if bal is not None:
+        return bal if BANKROLL <= 0 else min(BANKROLL, bal)
+    return BANKROLL if BANKROLL > 0 else 0.0   # no balance read yet -> don't trade until we know it
 
 
 def fetch_signals():
@@ -276,10 +282,9 @@ def _startup_checks():
         print(f"!! Kalshi unreachable (check your RSA key): {e}", flush=True)
     if EXEC_LIVE:
         try:
-            bal = float(kb.get_balance()); eff = min(BANKROLL, bal)
-            print(f"[ok] account balance ${bal:.2f} → sizing off ${eff:.2f}  ({FRAC:.0%} = ${FRAC*eff:.2f}/trade)", flush=True)
-            if BANKROLL > bal + 0.5:
-                print(f"!! MEB_BANKROLL ({BANKROLL:.0f}) is ABOVE your ${bal:.2f} balance — sizing is auto-capped to the real balance so it can't over-bet.", flush=True)
+            bal = float(kb.get_balance()); eff = bal if BANKROLL <= 0 else min(BANKROLL, bal)
+            comp = "compounding off full balance" if BANKROLL <= 0 else (f"capped at MEB_BANKROLL ${BANKROLL:.0f}" if BANKROLL < bal else "sizing off balance")
+            print(f"[ok] account balance ${bal:.2f} → sizing off ${eff:.2f} ({comp}) · {FRAC:.0%} = ${FRAC*eff:.2f}/trade", flush=True)
         except Exception as e:
             print(f"!! couldn't read account balance: {e}", flush=True)
         print(">>> LIVE MODE: real money. Ctrl-C now if you meant to dry-run.", flush=True)
