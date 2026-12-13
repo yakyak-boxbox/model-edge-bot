@@ -48,7 +48,8 @@ FRAC = _envf("MEB_FRAC", 0.10)                # stake per trade = FRAC × bankro
 MIN_DIV = _envf("MEB_MIN_DIV", 0.05)          # only act when |model-market| >= this (edge grows with divergence)
 MIN_EDGE = _envf("MEB_MIN_EDGE", 0.0)         # require model's P(win) - ask > this (only +EV entries)
 DEPTH_FRAC = _envf("MEB_DEPTH_FRAC", 0.50)    # take at most this share of quoted depth (don't move the book)
-FILL_BUFFER = _envf("MEB_FILL_BUFFER", 0.02)  # pay up to this much over the ask so the taker order crosses + fills
+FILL_BUFFER = _envf("MEB_FILL_BUFFER", 0.05)  # MAX over-the-ask to cross; actual buffer is edge-capped (never eats the edge)
+EDGE_KEEP = _envf("MEB_EDGE_KEEP", 0.01)      # always leave at least this much edge after the fill buffer
 MIN_STAKE = _envf("MEB_MIN_STAKE", 1.0)
 # follow the regime: skip these flow-engine regime labels (chop). Empty string = trade all regimes.
 SKIP_REGIMES = set(r.strip().upper() for r in _env("MEB_SKIP_REGIMES", "MIXED").split(",") if r.strip())
@@ -160,7 +161,10 @@ def act(asset, sig):
                 ask = fresh
         except Exception:
             pass
-    px = _fill_price(ask)
+    # cross as hard as the edge allows (fills far better on strong signals), capped so it never
+    # eats the edge — a +0.15-edge trade can pay up to FILL_BUFFER; a marginal one pays almost nothing.
+    buf = min(FILL_BUFFER, max(0.0, (sig.get("pwin", 0) - ask) - EDGE_KEEP))
+    px = min(0.99, round(ask + buf, 4))
     line = (f"{asset} {sig['bet_dir']} ({side.upper()} @ {ask:.2f}->{px:.2f}) · {contracts:.1f} ctr "
             f"${stake:.2f} · div {sig['div']:+.3f} edge {sig['edge']:+.3f} · {sig.get('regime','?')} · {note}")
     pos = {"asset": asset, "ticker": tkr, "side": side, "ask": ask, "fill_px": px,
@@ -264,7 +268,7 @@ def _startup_checks():
     print(f"  edge        : model vs market divergence, HOLD to settle (the one proven edge)", flush=True)
     print(f"  assets      : {ASSETS}", flush=True)
     print(f"  entry       : final ~3 min · market 0.20-0.80 · div>={MIN_DIV} · skip regimes {sorted(SKIP_REGIMES) or 'none'}", flush=True)
-    print(f"  sizing      : {FRAC:.0%} of bankroll/trade · <= {DEPTH_FRAC:.0%} of depth · fill +{FILL_BUFFER:.0%} buffer", flush=True)
+    print(f"  sizing      : {FRAC:.0%} of bankroll/trade · <= {DEPTH_FRAC:.0%} of depth · fill +<={FILL_BUFFER:.0%} (edge-capped)", flush=True)
     print(f"  protection  : day-stop {DAY_STOP_FRAC:.0%} · max {MAX_CONCURRENT} open · hold-to-settle (no per-trade stop)", flush=True)
     print(f"  signal      : {SIGNAL_URL}/bot/signal   token: {'set' if SIGNAL_TOKEN else 'MISSING'}", flush=True)
     print("=" * 76, flush=True)
