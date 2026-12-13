@@ -263,7 +263,7 @@ def activation_test():
 
 def _startup_checks():
     print("=" * 76, flush=True)
-    print("MODEL-EDGE BOT v2 — self-hosted, non-custodial", flush=True)
+    print("MODEL-EDGE BOT v2.1 — self-hosted, non-custodial", flush=True)
     print(f"  mode        : {'🔴 LIVE (placing REAL orders)' if EXEC_LIVE else '🟢 DRY-RUN (no orders; prints only)'}", flush=True)
     print(f"  edge        : model vs market divergence, HOLD to settle (the one proven edge)", flush=True)
     print(f"  assets      : {ASSETS}", flush=True)
