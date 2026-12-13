@@ -74,6 +74,13 @@ def fee(p):
     return 0.07 * p * (1 - p)
 
 
+def _is_dup(e):
+    """Kalshi 409 Conflict = a duplicate client_order_id — i.e. this exact order was ALREADY
+    submitted (usually because the bot restarted inside the same window). Not a real failure."""
+    s = str(e).lower()
+    return "409" in s or "conflict" in s or "duplicate" in s
+
+
 def _now():
     return datetime.datetime.now(datetime.timezone.utc).isoformat()
 
@@ -177,8 +184,11 @@ def act(asset, sig):
         try:
             resp = kb.place_order_live(tkr, side, px, contracts)   # buys `side` at px (ask+buffer), IOC
         except Exception as e:
-            print(f"[LIVE] ORDER FAILED {asset}: {e}", flush=True)
-            return
+            if _is_dup(e):
+                print(f"[LIVE] dup order for {asset} this window (restart) — already submitted, skipping", flush=True)
+            else:
+                print(f"[LIVE] ORDER FAILED {asset}: {e}", flush=True)
+            _done.add(tkr); return
         # ONLY book a position for what ACTUALLY filled — an unfilled IOC moved no money.
         try:
             filled = kb._fill_count(resp)
@@ -245,6 +255,9 @@ def activation_test():
         try:
             resp = kb.place_order_live(m["ticker"], side, px, contracts)
         except Exception as e:
+            if _is_dup(e):
+                print("[LIVE] ✅ activation order already placed this window (you restarted) — key works, bot is fine.", flush=True)
+                return True
             print(f"[LIVE] ❌ ACTIVATION TEST FAILED — key/exec problem, fix before trading: {e}", flush=True)
             return True   # a hard failure: report once, don't retry every poll
         try:
@@ -263,7 +276,7 @@ def activation_test():
 
 def _startup_checks():
     print("=" * 76, flush=True)
-    print("MODEL-EDGE BOT v2.1 — self-hosted, non-custodial", flush=True)
+    print("MODEL-EDGE BOT v2.2 — self-hosted, non-custodial", flush=True)
     print(f"  mode        : {'🔴 LIVE (placing REAL orders)' if EXEC_LIVE else '🟢 DRY-RUN (no orders; prints only)'}", flush=True)
     print(f"  edge        : model vs market divergence, HOLD to settle (the one proven edge)", flush=True)
     print(f"  assets      : {ASSETS}", flush=True)
