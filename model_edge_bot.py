@@ -123,7 +123,18 @@ def act(asset, sig):
     contracts, stake, note = size(sig)
     if contracts <= 0 or stake < MIN_STAKE:
         return
-    tkr, side, ask = sig["ticker"], sig["bet_side"], sig["ask"]
+    tkr, side = sig["ticker"], sig["bet_side"]
+    ask = sig["ask"]
+    # LIVE: re-fetch the CURRENT ask so the marketable order actually crosses — the signal's
+    # ask is ~5s stale, and a stale limit is why most IOC orders were cancelling unfilled.
+    if EXEC_LIVE:
+        try:
+            m = kb.current_market(asset)
+            fresh = m.get(side + "_ask") if m else None
+            if fresh and 0 < fresh < 1:
+                ask = fresh
+        except Exception:
+            pass
     px = _fill_price(ask)
     line = (f"{asset} {sig['bet_dir']} ({side.upper()} @ {ask:.2f}->{px:.2f}) · {contracts:.1f} ctr "
             f"${stake:.2f} · div {sig['div']:+.3f} edge {sig['edge']:+.3f} · {sig.get('regime','?')} · {note}")
@@ -136,11 +147,21 @@ def act(asset, sig):
     else:
         try:
             resp = kb.place_order_live(tkr, side, px, contracts)   # buys `side` at px (ask+buffer), IOC
-            pos["resp"] = str(resp)[:200]
-            print(f"[LIVE] BUY      {line}  -> {str(resp)[:100]}", flush=True)
         except Exception as e:
             print(f"[LIVE] ORDER FAILED {asset}: {e}", flush=True)
             return
+        # ONLY book a position for what ACTUALLY filled — an unfilled IOC moved no money.
+        try:
+            filled = kb._fill_count(resp)
+        except Exception:
+            filled = 0.0
+        if filled <= 0:
+            print(f"[LIVE] NO FILL  {line}  (order didn't cross — book moved; no position taken)", flush=True)
+            _done.add(tkr)   # one shot per window; don't hammer the book
+            return
+        pos["contracts"] = round(filled, 2); pos["stake"] = round(filled * px, 2)
+        print(f"[LIVE] FILLED   {asset} {side.upper()} {filled:.1f} ctr @ ~{px:.2f} · "
+              f"div {sig['div']:+.3f} edge {sig['edge']:+.3f} · {note}", flush=True)
     _open[tkr] = pos; _done.add(tkr); _log({"ev": "entry", **pos})
 
 
@@ -194,13 +215,19 @@ def activation_test():
     else:
         try:
             resp = kb.place_order_live(m["ticker"], side, px, contracts)
-            print(f"[LIVE] ✅ {line}  -> {str(resp)[:120]}", flush=True)
-            print("[selftest]   ^ check your Kalshi 'Positions' to confirm the fill.", flush=True)
-            _log({"ev": "selftest", "ticker": m["ticker"], "side": side, "fill_px": px,
-                  "contracts": contracts, "stake": round(stake, 2), "t": _now(), "resp": str(resp)[:200]})
         except Exception as e:
             print(f"[LIVE] ❌ ACTIVATION TEST FAILED — key/exec problem, fix before trading: {e}", flush=True)
             return True   # a hard failure: report once, don't retry every poll
+        try:
+            filled = kb._fill_count(resp)
+        except Exception:
+            filled = 0.0
+        if filled > 0:
+            print(f"[LIVE] ✅ {line} — FILLED {filled:.1f} ctr. Check your Kalshi 'Positions' to confirm.", flush=True)
+        else:
+            print(f"[LIVE] ⚠ {line} — order didn't fill (book moved), but your key works and the bot is connected.", flush=True)
+        _log({"ev": "selftest", "ticker": m["ticker"], "side": side, "fill_px": px,
+              "filled": filled, "t": _now(), "resp": str(resp)[:200]})
     print("[selftest] ✅ bot is ACTIVE and ON.", flush=True)
     return True
 
