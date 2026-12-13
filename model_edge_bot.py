@@ -93,6 +93,25 @@ def _roll_day():
         _day, _day_pnl, _paused_today = today, 0.0, False
 
 
+_bal_cache = {"ts": 0.0, "val": None}
+
+
+def _bankroll():
+    """Effective bankroll to size off. LIVE: the SMALLER of your MEB_BANKROLL setting and your
+    REAL Kalshi balance — so the bot can never bet more than 10% of the actual account even if
+    MEB_BANKROLL is set too high. Cached 60s. DRY: just MEB_BANKROLL."""
+    if not EXEC_LIVE:
+        return BANKROLL
+    now = time.time()
+    if now - _bal_cache["ts"] >= 60 or _bal_cache["val"] is None:
+        try:
+            _bal_cache.update(ts=now, val=float(kb.get_balance()))
+        except Exception:
+            pass
+    bal = _bal_cache["val"]
+    return min(BANKROLL, bal) if bal is not None else BANKROLL
+
+
 def fetch_signals():
     url = (f"{SIGNAL_URL}/bot/signal?token={urllib.parse.quote(SIGNAL_TOKEN)}"
            f"&assets={','.join(ASSETS)}&min_div={MIN_DIV}")
@@ -111,7 +130,7 @@ def size(sig):
     ask, pwin, depth = sig["ask"], sig.get("pwin", 0), sig.get("depth") or 0
     if (pwin - ask) <= MIN_EDGE or ask <= 0 or ask >= 1:
         return 0.0, 0.0, "no +EV edge at the ask"
-    contracts = (FRAC * BANKROLL) / ask
+    contracts = (FRAC * _bankroll()) / ask
     note = f"FRAC {FRAC:.0%}"
     cap = depth * DEPTH_FRAC
     if cap > 0 and contracts > cap:
@@ -239,7 +258,7 @@ def _startup_checks():
     print(f"  edge        : model vs market divergence, HOLD to settle (the one proven edge)", flush=True)
     print(f"  assets      : {ASSETS}", flush=True)
     print(f"  entry       : final ~3 min · market 0.20-0.80 · div>={MIN_DIV} · skip regimes {sorted(SKIP_REGIMES) or 'none'}", flush=True)
-    print(f"  sizing      : {FRAC:.0%} of ${BANKROLL:.0f}/trade · <= {DEPTH_FRAC:.0%} of depth · fill +{FILL_BUFFER:.0%} buffer", flush=True)
+    print(f"  sizing      : {FRAC:.0%} of bankroll/trade · <= {DEPTH_FRAC:.0%} of depth · fill +{FILL_BUFFER:.0%} buffer", flush=True)
     print(f"  protection  : day-stop {DAY_STOP_FRAC:.0%} · max {MAX_CONCURRENT} open · hold-to-settle (no per-trade stop)", flush=True)
     print(f"  signal      : {SIGNAL_URL}/bot/signal   token: {'set' if SIGNAL_TOKEN else 'MISSING'}", flush=True)
     print("=" * 76, flush=True)
@@ -256,6 +275,13 @@ def _startup_checks():
     except Exception as e:
         print(f"!! Kalshi unreachable (check your RSA key): {e}", flush=True)
     if EXEC_LIVE:
+        try:
+            bal = float(kb.get_balance()); eff = min(BANKROLL, bal)
+            print(f"[ok] account balance ${bal:.2f} → sizing off ${eff:.2f}  ({FRAC:.0%} = ${FRAC*eff:.2f}/trade)", flush=True)
+            if BANKROLL > bal + 0.5:
+                print(f"!! MEB_BANKROLL ({BANKROLL:.0f}) is ABOVE your ${bal:.2f} balance — sizing is auto-capped to the real balance so it can't over-bet.", flush=True)
+        except Exception as e:
+            print(f"!! couldn't read account balance: {e}", flush=True)
         print(">>> LIVE MODE: real money. Ctrl-C now if you meant to dry-run.", flush=True)
 
 
@@ -269,9 +295,9 @@ def main():
                 _selftest_done = activation_test()
             data = fetch_signals()
             sigs = data.get("signals", {})
-            day_stop = _day_pnl <= -DAY_STOP_FRAC * BANKROLL
+            day_stop = _day_pnl <= -DAY_STOP_FRAC * _bankroll()
             if day_stop and not _paused_today:
-                print(f"[guard] 🛑 DAY STOP — down {_day_pnl:+.2f} (>= {DAY_STOP_FRAC:.0%} of ${BANKROLL:.0f}); "
+                print(f"[guard] 🛑 DAY STOP — down {_day_pnl:+.2f} (>= {DAY_STOP_FRAC:.0%} of ${_bankroll():.0f}); "
                       f"no NEW entries until tomorrow. Open positions still settle.", flush=True)
                 _paused_today = True
             for a in ASSETS:
