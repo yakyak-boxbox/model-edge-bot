@@ -56,6 +56,9 @@ SKIP_REGIMES = set(r.strip().upper() for r in _env("MEB_SKIP_REGIMES", "MIXED").
 # account protection (NOT per-trade stops — those bleed a hold-to-settle edge)
 DAY_STOP_FRAC = _envf("MEB_DAY_STOP_FRAC", 0.10)     # pause NEW entries once down this fraction of bankroll today
 MAX_CONCURRENT = int(_envf("MEB_MAX_CONCURRENT", 6))  # max positions open at once
+MAX_DEPLOYED_FRAC = _envf("MEB_MAX_DEPLOYED", 0.30)  # ceiling on TOTAL open stake at once (fraction of bankroll); 0 = off.
+#   Each trade is FRAC (10%) of bankroll, but the balance is cached 60s so a burst of signals can
+#   each size off the same pre-debit snapshot and stack past 10%. This caps the SUM of open stakes.
 POLL = _envf("MEB_POLL", 8.0)
 EXEC_LIVE = _env("MEB_EXEC_LIVE", "0") == "1"  # <-- OFF by default. 1 = place REAL orders.
 SELFTEST = _env("MEB_SELFTEST", "1") == "1"    # one tiny ~$1 trade on boot = proof it's active + keyed
@@ -139,16 +142,34 @@ def _fill_price(ask):
     return min(0.99, round(ask + FILL_BUFFER, 4))
 
 
+def _deployed():
+    """Total cash currently tied up in OPEN (held-to-settle) positions — on Kalshi you pay the
+    stake up front, so this is real money already at risk across all open windows."""
+    return sum(p.get("stake", 0.0) for p in _open.values())
+
+
 def size(sig):
-    """Flat FRAC × bankroll, capped by book depth. Only sizes a genuinely +EV entry."""
+    """Flat FRAC × bankroll, capped by book depth AND the aggregate open-deployment ceiling.
+    Only sizes a genuinely +EV entry."""
     ask, pwin, depth = sig["ask"], sig.get("pwin", 0), sig.get("depth") or 0
     if (pwin - ask) <= MIN_EDGE or ask <= 0 or ask >= 1:
         return 0.0, 0.0, "no +EV edge at the ask"
-    contracts = (FRAC * _bankroll()) / ask
+    bank = _bankroll()
+    contracts = (FRAC * bank) / ask
     note = f"FRAC {FRAC:.0%}"
     cap = depth * DEPTH_FRAC
     if cap > 0 and contracts > cap:
         contracts, note = cap, f"DEPTH-CAPPED (book {depth:.0f}, take {DEPTH_FRAC:.0%})"
+    # aggregate safety ceiling: the SUM of all open stakes can't exceed MAX_DEPLOYED_FRAC of bankroll.
+    # fixes burst-stacking (the 60s balance cache lets concurrent signals each claim 10% of the same
+    # snapshot). room is measured against the current open deployment; a new trade can only fill it.
+    if MAX_DEPLOYED_FRAC > 0 and bank > 0:
+        room = MAX_DEPLOYED_FRAC * bank - _deployed()
+        if room <= 0:
+            return 0.0, 0.0, (f"DEPLOY-CAP (open ${_deployed():.0f} at {MAX_DEPLOYED_FRAC:.0%} ceiling of ${bank:.0f})")
+        if contracts * ask > room:
+            contracts = room / ask
+            note = f"DEPLOY-CAP (room ${room:.0f} to {MAX_DEPLOYED_FRAC:.0%}×${bank:.0f})"
     return contracts, contracts * ask, note
 
 
@@ -282,7 +303,9 @@ def _startup_checks():
     print(f"  assets      : {ASSETS}", flush=True)
     print(f"  entry       : final ~3 min · market 0.20-0.80 · div>={MIN_DIV} · skip regimes {sorted(SKIP_REGIMES) or 'none'}", flush=True)
     print(f"  sizing      : {FRAC:.0%} of bankroll/trade · <= {DEPTH_FRAC:.0%} of depth · fill +<={FILL_BUFFER:.0%} (edge-capped)", flush=True)
-    print(f"  protection  : day-stop {DAY_STOP_FRAC:.0%} · max {MAX_CONCURRENT} open · hold-to-settle (no per-trade stop)", flush=True)
+    print(f"  protection  : day-stop {DAY_STOP_FRAC:.0%} · max {MAX_CONCURRENT} open · "
+          f"deploy-cap {MAX_DEPLOYED_FRAC:.0%}{' (off)' if MAX_DEPLOYED_FRAC<=0 else ''} · "
+          f"hold-to-settle (no per-trade stop)", flush=True)
     print(f"  signal      : {SIGNAL_URL}/bot/signal   token: {'set' if SIGNAL_TOKEN else 'MISSING'}", flush=True)
     print("=" * 76, flush=True)
     if not SIGNAL_TOKEN:

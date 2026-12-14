@@ -69,6 +69,7 @@ alts fill fewer users per window, so first-in gets the most edge.)
 | `MEB_FILL_BUFFER` | `0.02` | pay up to this over the ask so the order fills |
 | `MEB_DAY_STOP_FRAC` | `0.10` | pause new entries once down this much on the day |
 | `MEB_MAX_CONCURRENT` | `6` | max open positions at once |
+| `MEB_MAX_DEPLOYED` | `0.30` | ceiling on **total** open stake at once (fraction of bankroll); `0` = off. Stops a burst of signals from stacking past this even though each trade is only 10%. |
 | `MEB_EXEC_LIVE` | `0` | **1 = place real orders** |
 | `KALSHI_API_KEY_ID` / `KALSHI_PRIVATE_KEY_PEM` | — | your Kalshi RSA key (live only) |
 
