@@ -56,7 +56,7 @@ SKIP_REGIMES = set(r.strip().upper() for r in _env("MEB_SKIP_REGIMES", "MIXED").
 # account protection (NOT per-trade stops — those bleed a hold-to-settle edge)
 DAY_STOP_FRAC = _envf("MEB_DAY_STOP_FRAC", 0.10)     # pause NEW entries once down this fraction of bankroll today
 MAX_CONCURRENT = int(_envf("MEB_MAX_CONCURRENT", 6))  # max positions open at once
-MAX_DEPLOYED_FRAC = _envf("MEB_MAX_DEPLOYED", 0.30)  # ceiling on TOTAL open stake at once (fraction of bankroll); 0 = off.
+MAX_DEPLOYED_FRAC = _envf("MEB_MAX_DEPLOYED", 0.20)  # ceiling on TOTAL open stake at once (fraction of bankroll); 0 = off.
 #   Each trade is FRAC (10%) of bankroll, but the balance is cached 60s so a burst of signals can
 #   each size off the same pre-debit snapshot and stack past 10%. This caps the SUM of open stakes.
 POLL = _envf("MEB_POLL", 8.0)
