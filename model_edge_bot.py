@@ -45,7 +45,8 @@ SIGNAL_TOKEN = _env("SIGNAL_TOKEN", "")
 ASSETS = [a.strip().upper() for a in _env("MEB_ASSETS", "BTC,XRP,NEAR,DOGE,BNB,SOL").split(",") if a.strip()]
 BANKROLL = _envf("MEB_BANKROLL", 100.0)       # sizing is a % of this
 FRAC = _envf("MEB_FRAC", 0.10)                # stake per trade = FRAC × bankroll (flat, "like before")
-MIN_DIV = _envf("MEB_MIN_DIV", 0.05)          # only act when |model-market| >= this (edge grows with divergence)
+MIN_DIV = _envf("MEB_MIN_DIV", 0.08)          # only act when |model-market| >= this. Forward data (1,384 settled):
+#   <0.08 div is near-noise (+3c/ctr, 54% win); >=0.08 is the proven pocket (+12-17c/ctr, 65-69% win).
 MIN_EDGE = _envf("MEB_MIN_EDGE", 0.0)         # require model's P(win) - ask > this (only +EV entries)
 DEPTH_FRAC = _envf("MEB_DEPTH_FRAC", 0.50)    # take at most this share of quoted depth (don't move the book)
 FILL_BUFFER = _envf("MEB_FILL_BUFFER", 0.05)  # MAX over-the-ask to cross; actual buffer is edge-capped (never eats the edge)

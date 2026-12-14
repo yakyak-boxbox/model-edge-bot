@@ -61,7 +61,7 @@ alts fill fewer users per window, so first-in gets the most edge.)
 |-----|---------|---------|
 | `SIGNAL_URL` / `SIGNAL_TOKEN` | — | the read-only signal feed + your token |
 | `MEB_ASSETS` | `BTC,XRP,NEAR,DOGE,BNB,SOL` | proven-edge markets; widen as others prove out |
-| `MEB_MIN_DIV` | `0.05` | only act when \|model−market\| ≥ this |
+| `MEB_MIN_DIV` | `0.08` | only act when \|model−market\| ≥ this. <0.08 is near-noise in forward data; ≥0.08 is the proven +12–17¢/ctr pocket. |
 | `MEB_SKIP_REGIMES` | `MIXED` | skip these regimes (chop); blank = trade all |
 | `MEB_BANKROLL` | `100` | sizing is a % of this |
 | `MEB_FRAC` | `0.10` | stake per trade = this fraction of bankroll |
