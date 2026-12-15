@@ -308,6 +308,8 @@ def _startup_checks():
           f"deploy-cap {MAX_DEPLOYED_FRAC:.0%}{' (off)' if MAX_DEPLOYED_FRAC<=0 else ''} · "
           f"hold-to-settle (no per-trade stop)", flush=True)
     print(f"  signal      : {SIGNAL_URL}/bot/signal   token: {'set' if SIGNAL_TOKEN else 'MISSING'}", flush=True)
+    print(f"  tune        : MEB_MIN_DIV={MIN_DIV} (balanced default) · set 0.10 in Railway Variables for "
+          f"CONSERVATIVE (fewer, stronger trades)", flush=True)
     print("=" * 76, flush=True)
     if not SIGNAL_TOKEN:
         print("!! SIGNAL_TOKEN missing — get yours at app.judyscabinet.com/setup.", flush=True)
