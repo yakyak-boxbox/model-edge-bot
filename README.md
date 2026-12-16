@@ -67,7 +67,7 @@ alts fill fewer users per window, so first-in gets the most edge.)
 | `MEB_FRAC` | `0.10` | stake per trade = this fraction of bankroll |
 | `MEB_DEPTH_FRAC` | `0.50` | max share of quoted book depth |
 | `MEB_FILL_BUFFER` | `0.02` | pay up to this over the ask so the order fills |
-| `MEB_DAY_STOP_FRAC` | `0.10` | pause new entries once down this much on the day |
+| `MEB_DAY_STOP_FRAC` | `0` (off) | pause new entries once down this much on the day. Off by default — the edge is +EV and each bet is defined-risk, so the daily stop just interrupts compounding. Set e.g. `0.10` to re-enable. |
 | `MEB_MAX_CONCURRENT` | `6` | max open positions at once |
 | `MEB_MAX_DEPLOYED` | `0.20` | ceiling on **total** open stake at once (fraction of bankroll); `0` = off. Stops a burst of signals from stacking past this even though each trade is only 10%. |
 | `MEB_EXEC_LIVE` | `0` | **1 = place real orders** |

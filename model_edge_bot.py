@@ -55,7 +55,9 @@ MIN_STAKE = _envf("MEB_MIN_STAKE", 1.0)
 # follow the regime: skip these flow-engine regime labels (chop). Empty string = trade all regimes.
 SKIP_REGIMES = set(r.strip().upper() for r in _env("MEB_SKIP_REGIMES", "MIXED").split(",") if r.strip())
 # account protection (NOT per-trade stops — those bleed a hold-to-settle edge)
-DAY_STOP_FRAC = _envf("MEB_DAY_STOP_FRAC", 0.10)     # pause NEW entries once down this fraction of bankroll today
+DAY_STOP_FRAC = _envf("MEB_DAY_STOP_FRAC", 0)        # pause NEW entries once down this fraction of bankroll today.
+#   OFF by default (0): the edge is proven +EV and each bet is defined-risk (max loss = stake), so a daily
+#   circuit-breaker just interrupts compounding + forces a reset. Set >0 (e.g. 0.10) to re-enable a daily stop.
 MAX_CONCURRENT = int(_envf("MEB_MAX_CONCURRENT", 6))  # max positions open at once
 MAX_DEPLOYED_FRAC = _envf("MEB_MAX_DEPLOYED", 0.20)  # ceiling on TOTAL open stake at once (fraction of bankroll); 0 = off.
 #   Each trade is FRAC (10%) of bankroll, but the balance is cached 60s so a burst of signals can
@@ -304,7 +306,7 @@ def _startup_checks():
     print(f"  assets      : {ASSETS}", flush=True)
     print(f"  entry       : final ~3 min · market 0.20-0.80 · div>={MIN_DIV} · skip regimes {sorted(SKIP_REGIMES) or 'none'}", flush=True)
     print(f"  sizing      : {FRAC:.0%} of bankroll/trade · <= {DEPTH_FRAC:.0%} of depth · fill +<={FILL_BUFFER:.0%} (edge-capped)", flush=True)
-    print(f"  protection  : day-stop {DAY_STOP_FRAC:.0%} · max {MAX_CONCURRENT} open · "
+    print(f"  protection  : day-stop {('%.0f%%'%(DAY_STOP_FRAC*100)) if DAY_STOP_FRAC>0 else 'OFF'} · max {MAX_CONCURRENT} open · "
           f"deploy-cap {MAX_DEPLOYED_FRAC:.0%}{' (off)' if MAX_DEPLOYED_FRAC<=0 else ''} · "
           f"hold-to-settle (no per-trade stop)", flush=True)
     print(f"  signal      : {SIGNAL_URL}/bot/signal   token: {'set' if SIGNAL_TOKEN else 'MISSING'}", flush=True)
@@ -343,7 +345,7 @@ def main():
                 _selftest_done = activation_test()
             data = fetch_signals()
             sigs = data.get("signals", {})
-            day_stop = _day_pnl <= -DAY_STOP_FRAC * _bankroll()
+            day_stop = DAY_STOP_FRAC > 0 and _day_pnl <= -DAY_STOP_FRAC * _bankroll()
             if day_stop and not _paused_today:
                 print(f"[guard] 🛑 DAY STOP — down {_day_pnl:+.2f} (>= {DAY_STOP_FRAC:.0%} of ${_bankroll():.0f}); "
                       f"no NEW entries until tomorrow. Open positions still settle.", flush=True)
