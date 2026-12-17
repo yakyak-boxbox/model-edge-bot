@@ -755,8 +755,16 @@ def _post_order(body):
         req = urllib.request.Request(BASE + "/portfolio/events/orders", method="POST",
             data=json.dumps(body).encode(),
             headers={**_signed_headers("POST", _ORDERS_PATH), "Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=20) as r:
-            return json.loads(r.read().decode())
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                return json.loads(r.read().decode())
+        except urllib.error.HTTPError as e:
+            # surface Kalshi's ACTUAL reason (invalid price/count/balance/...), not just "Bad Request"
+            try:
+                detail = e.read().decode()[:300]
+            except Exception:
+                detail = ""
+            raise urllib.error.HTTPError(e.url, e.code, f"{e.reason} — {detail}".strip(" —"), e.headers, None)
     return _with_retry(_do)
 
 
@@ -786,7 +794,7 @@ def place_order_live(ticker, side, price, count):
     _entry_attempt_seq[key] = attempt + 1
     client_order_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"kalshi-bot:{ticker}:{side}:{attempt}"))
     body = {"ticker": ticker, "side": book_side, "count": f"{count:.2f}",
-            "price": f"{book_price:.4f}", "client_order_id": client_order_id,
+            "price": f"{min(0.99, max(0.01, round(book_price, 2))):.2f}", "client_order_id": client_order_id,
             "time_in_force": "immediate_or_cancel",
             "self_trade_prevention_type": "taker_at_cross"}
     return _post_order(body)
@@ -802,7 +810,7 @@ def close_live_position(ticker, side, price, count):
     book_side, book_price = _book_side_and_price(side, price, closing=True)
     client_order_id = str(uuid.uuid4())
     body = {"ticker": ticker, "side": book_side, "count": f"{count:.2f}",
-            "price": f"{book_price:.4f}", "client_order_id": client_order_id,
+            "price": f"{min(0.99, max(0.01, round(book_price, 2))):.2f}", "client_order_id": client_order_id,
             "time_in_force": "immediate_or_cancel",
             "self_trade_prevention_type": "taker_at_cross", "reduce_only": True}
     return _post_order(body)
