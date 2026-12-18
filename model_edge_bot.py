@@ -43,7 +43,8 @@ SIGNAL_TOKEN = _env("SIGNAL_TOKEN", "")
 # Assets that CLEARED the edge bar (net>0, z>=2) as of the last scorecard. Others stay off
 # until they show strength — widen MEB_ASSETS when they do.
 ASSETS = [a.strip().upper() for a in _env("MEB_ASSETS", "BTC,XRP,NEAR,DOGE,BNB,SOL").split(",") if a.strip()]
-BANKROLL = _envf("MEB_BANKROLL", 100.0)       # sizing is a % of this
+BANKROLL = _envf("MEB_BANKROLL", 0)           # 0 (default) = size off your LIVE Kalshi balance and COMPOUND
+#   automatically (grows as the account grows, de-risks as it shrinks). Set a number to cap the base instead.
 FRAC = _envf("MEB_FRAC", 0.10)                # stake per trade = FRAC × bankroll (flat, "like before")
 MIN_DIV = _envf("MEB_MIN_DIV", 0.08)          # only act when |model-market| >= this. Forward data (1,384 settled):
 #   <0.08 div is near-noise (+3c/ctr, 54% win); >=0.08 is the proven pocket (+12-17c/ctr, 65-69% win).
